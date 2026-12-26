@@ -1,0 +1,28 @@
+# Stündlich nach Apples Freigabe fragen. app-store.yml schaltet diesen Workflow ein, solange ein Release-PR bei Apple
+# liegt, danach schaltet er sich selbst ab. Dateiname nicht ändern.
+name: App-Prüfung abfragen
+
+on:
+  schedule:
+    # Nicht zur vollen Stunde, dann starten geplante Läufe oft verspätet
+    - cron: '13 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  statuses: write
+  actions: write
+
+concurrency:
+  group: app-review-poll
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    name: App-Prüfung
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/app-review-poll.yml@v0.1.0
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}

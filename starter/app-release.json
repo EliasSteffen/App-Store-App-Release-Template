@@ -1,0 +1,19 @@
+{
+  "bundleId": "com.example.starter",
+  "versionFile": "version.json",
+  "releaseNotes": "release-notes.json",
+  "ios": {
+    "project": "App.xcodeproj",
+    "scheme": "App",
+    "infoPlist": "Config/Info.plist",
+    "requiredEntitlements": []
+  },
+  "commands": {
+    "install": "",
+    "check": "",
+    "prepare": ""
+  },
+  "deployWorkflow": "release.yml",
+  "liveUpdate": null,
+  "requiredChecks": []
+}

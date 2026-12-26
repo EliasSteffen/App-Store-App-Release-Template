@@ -1,0 +1,15 @@
+# Pflicht-Check für Pull Requests auf release: Genau dieser Code liegt schon als Build in TestFlight
+name: Release-Gate
+
+on:
+  pull_request:
+    branches: [release]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  gate:
+    name: Release-Gate
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/release-gate.yml@v0.1.0

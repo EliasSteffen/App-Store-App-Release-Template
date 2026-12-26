@@ -1,0 +1,89 @@
+# Versionsnummer automatisch (wiederverwendbar, scripts/version-bump.ts): Der erste Push auf develop nach einem Release setzt
+# die nächste Minor-Version, der erste auf hotfix/* die nächste Patch-Version. Der Workflow committet sie auf den Branch und
+# startet dann ios.yml der App: Commits mit dem GITHUB_TOKEN lösen selbst keine Workflows aus, Run workflow schon – und
+# das Release-Gate zählt solche Läufe.
+name: Version (Pipeline)
+
+on:
+  workflow_call:
+    inputs:
+      app-path:
+        description: Ordner der App im Repo (mit app-release.json)
+        type: string
+        default: .
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  APP_ROOT: ${{ inputs.app-path }}
+
+jobs:
+  bump:
+    name: Version setzen
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Nacheinander: Ein zweiter Lauf sieht die schon gesetzte Version und lässt sie stehen
+    concurrency:
+      group: version-bump-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # Skripte der Pipeline in genau der Version, die die App aufruft: Die Run-API nennt Repo und Commit dazu. Ruft die
+      # App den Workflow über einen eigenen gleichnamigen auf, zählt der aus dem fremden Repo.
+      - name: Pipeline-Version ermitteln
+        id: pipeline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: version.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '
+            [.referenced_workflows[] | select(.path | contains("/.github/workflows/" + env.WORKFLOW + "@"))]
+            | sort_by(.path | ascii_downcase | startswith((env.GITHUB_REPOSITORY | ascii_downcase) + "/")) | .[0]
+            | "repository=" + (.path | split("/.github/")[0]), "sha=" + .sha' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pipeline.outputs.repository }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          path: .pipeline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      # Vom neuesten Stand des Branches aus, nicht vom auslösenden Commit (inzwischen kann mehr gepusht worden sein)
+      - name: Nächste Version
+        id: bump
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+          git checkout -q "origin/$BRANCH"
+          node .pipeline/scripts/version-bump.ts
+
+      - name: Committen und pushen
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          NOTES: ${{ steps.bump.outputs.notes }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -q -am "chore(version): $VERSION"
+          git push -q origin "HEAD:$BRANCH" || { git pull -q --rebase origin "$BRANCH" && git push -q origin "HEAD:$BRANCH"; }
+          {
+            echo "### Version $VERSION"
+            echo "Release Notes für $VERSION in $NOTES ergänzen, bevor der Pull Request auf release gemergt wird."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: TestFlight-Build starten (ios.yml)
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: gh workflow run ios.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f upload=true

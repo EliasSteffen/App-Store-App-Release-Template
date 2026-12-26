@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+vendor/bundle/
+.bundle/
+fastlane/report.xml
+fastlane/README.md
+DerivedData/
+xcuserdata/
+starter/fastlane/metadata/*/release_notes.txt

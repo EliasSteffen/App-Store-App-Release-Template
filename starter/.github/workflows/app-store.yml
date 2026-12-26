@@ -1,0 +1,31 @@
+# Release-PR auf release bei Apple einreichen; Run workflow auf release lädt nur die Store-Texte hoch.
+# Dateiname nicht ändern: Die Pipeline sucht hier nach der letzten Einreichung.
+name: App Store
+
+on:
+  pull_request:
+    branches: [release]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      screenshots:
+        description: Auch die Screenshots hochladen (ersetzt die bisherigen)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+  statuses: write
+  pull-requests: write
+
+jobs:
+  store:
+    name: App Store
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/app-store.yml@v0.1.0
+    with:
+      screenshots: ${{ inputs.screenshots || false }}
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}

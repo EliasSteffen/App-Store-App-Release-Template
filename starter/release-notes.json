@@ -1,0 +1,9 @@
+[
+  {
+    "version": "1.0.0",
+    "title": { "de": "Die erste Version", "en": "The first version" },
+    "highlights": [
+      { "de": "Starter App ist da.", "en": "Starter App is here." }
+    ]
+  }
+]

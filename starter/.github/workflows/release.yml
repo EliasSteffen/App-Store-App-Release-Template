@@ -1,0 +1,29 @@
+# Nach dem Merge auf release (app-release.json → deployWorkflow): Tag und GitHub-Release. Hat die App eine Website oder einen
+# Server, kommt der Deploy als Job zwischen gate und tag. Der automatische Merge startet diesen Workflow per
+# Run workflow, ein Merge von Hand über den Push.
+name: Release
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Release-Gate
+    if: github.ref == 'refs/heads/release'
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/release-gate.yml@v0.1.0
+
+  tag:
+    name: Tag
+    needs: gate
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/tag.yml@v0.1.0

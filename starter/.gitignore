@@ -1,0 +1,10 @@
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+# Von der Pipeline erzeugt
+.pipeline/
+fastlane/metadata/*/release_notes.txt
+# Kontaktdaten für die App-Prüfung stehen nur in App Store Connect
+fastlane/metadata/review_information/
+fastlane/metadata/trade_representative_contact_information/

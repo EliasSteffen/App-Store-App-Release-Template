@@ -1,0 +1,22 @@
+# Geänderte Werbetexte sofort live setzen, ohne Release und ohne Prüfung
+name: App Store Werbetext
+
+on:
+  push:
+    branches: [develop, release]
+    paths:
+      - 'fastlane/metadata/*/promotional_text.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  promo:
+    name: Werbetext
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/store-promo.yml@v0.1.0
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}

@@ -1,0 +1,47 @@
+# iOS-App bauen, von develop und hotfix/* zu TestFlight hochladen. Dateiname nicht ändern: Die Lauf-Nummer dieser Datei ist
+# die Build-Nummer, und das Release-Gate sucht hier nach dem Upload.
+name: iOS
+
+on:
+  push:
+    branches: [develop, 'hotfix/**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Zu TestFlight hochladen
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: App
+    # Pull Requests nach release: Derselbe Code liegt schon in TestFlight, das prüft das Release-Gate
+    if: github.event_name != 'pull_request' || github.base_ref != 'release'
+    uses: EliasSteffen/App-Store-App-Release-Template/.github/workflows/ios.yml@v0.1.0
+    with:
+      upload: ${{ inputs.upload || false }}
+      team-id: ${{ vars.APPLE_TEAM_ID }}
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+
+  # Pflicht-Check mit festem Namen: Ein übersprungener aufgerufener Workflow meldet sonst einen anderen Namen als ein
+  # gelaufener, und Pull Requests nach release blieben hängen
+  ios:
+    needs: app
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$RESULT" = success || test "$RESULT" = skipped
+        env:
+          RESULT: ${{ needs.app.result }}

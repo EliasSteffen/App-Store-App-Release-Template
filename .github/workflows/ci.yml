@@ -1,0 +1,62 @@
+# Prüft die Pipeline selbst: Tests, Typen, Workflows (actionlint), Fastfile. Dazu baut sie die Starter-App über denselben
+# wiederverwendbaren ios.yml, den später die Apps aufrufen (Simulator; Run workflow mit „hochladen“ geht bis TestFlight,
+# wenn die Secrets gesetzt sind und es die App in App Store Connect gibt).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Starter-App zu TestFlight hochladen (braucht Secrets)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Workflows prüfen (actionlint)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+      - name: Fastfile lädt
+        run: bin/fastlane lanes
+        env:
+          APP_ROOT: starter
+          LC_ALL: en_US.UTF-8
+          LANG: en_US.UTF-8
+
+  starter:
+    name: Starter-App
+    uses: ./.github/workflows/ios.yml
+    with:
+      app-path: starter
+      upload: ${{ inputs.upload || false }}
+      team-id: ${{ vars.APPLE_TEAM_ID }}
+    secrets:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}

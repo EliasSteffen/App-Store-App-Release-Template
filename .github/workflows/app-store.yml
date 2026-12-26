@@ -1,0 +1,260 @@
+# App Store (wiederverwendbar): Ein Release geht erst zu Apple, dann nach release (scripts/app-review.ts).
+#   Pull Request auf release → Job „Spur“ setzt den Status „Apple-Prüfung“ und schaltet die stündliche Abfrage ein; das
+#       Release-Gate wartet auf den TestFlight-Build desselben Codes; fastlane lädt die Store-Texte hoch, ordnet den Build
+#       zu und reicht ihn ein, mit manueller Veröffentlichung. Ein neuer Commit ersetzt die Einreichung.
+#       Label „live-update“ (nur Apps mit Live-Updates): nichts geht zu Apple, der Status ist sofort grün.
+#   Run workflow auf release → nur die Store-Texte (und auf Wunsch die Screenshots) hochladen, nichts einreichen.
+name: App Store (Pipeline)
+
+on:
+  workflow_call:
+    inputs:
+      app-path:
+        description: Ordner der App im Repo (mit app-release.json)
+        type: string
+        default: .
+      screenshots:
+        description: Bei Run workflow auch die Screenshots hochladen (ersetzt die bisherigen)
+        type: boolean
+        default: false
+    secrets:
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_KEY_P8:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  APP_ROOT: ${{ inputs.app-path }}
+
+jobs:
+  # Pull Requests aus Forks bekommen keine Secrets: nichts zu tun
+  lane:
+    name: Spur
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: write
+      actions: write
+    outputs:
+      submit: ${{ steps.lane.outputs.submit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Skripte der Pipeline in genau der Version, die die App aufruft: Die Run-API nennt Repo und Commit dazu. Ruft die
+      # App den Workflow über einen eigenen gleichnamigen auf, zählt der aus dem fremden Repo.
+      - name: Pipeline-Version ermitteln
+        id: pipeline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: app-store.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '
+            [.referenced_workflows[] | select(.path | contains("/.github/workflows/" + env.WORKFLOW + "@"))]
+            | sort_by(.path | ascii_downcase | startswith((env.GITHUB_REPOSITORY | ascii_downcase) + "/")) | .[0]
+            | "repository=" + (.path | split("/.github/")[0]), "sha=" + .sha' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pipeline.outputs.repository }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          path: .pipeline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      # Für „live-update“: Fingerprint der nativen Teile mit release vergleichen
+      - run: git fetch --no-tags --depth=1 origin +refs/heads/release:refs/remotes/origin/release
+      - name: Spur bestimmen
+        id: lane
+        run: node .pipeline/scripts/app-review.ts lane
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_LABEL: ${{ github.event.label.name }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels) }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+
+  release-gate:
+    name: Release-Gate
+    needs: lane
+    if: >-
+      ${{ !cancelled() && (needs.lane.outputs.submit == 'true'
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release')) }}
+    uses: ./.github/workflows/release-gate.yml
+    with:
+      app-path: ${{ inputs.app-path }}
+
+  submit:
+    name: Bei Apple einreichen
+    needs: [lane, release-gate]
+    if: ${{ !cancelled() && needs.lane.outputs.submit == 'true' && needs.release-gate.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
+      pull-requests: write
+    # Nie zwei Einreichungen gleichzeitig (auch nicht mit store-promo.yml), und eine laufende nicht abbrechen (sonst bleibt
+    # sie halb fertig liegen). Nur dieser Job: Das Warten des Gates und die Abfragen blockieren nichts.
+    concurrency:
+      group: app-store
+      cancel-in-progress: false
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      BUILD: ${{ needs.release-gate.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Skripte der Pipeline in genau der Version, die die App aufruft: Die Run-API nennt Repo und Commit dazu. Ruft die
+      # App den Workflow über einen eigenen gleichnamigen auf, zählt der aus dem fremden Repo.
+      - name: Pipeline-Version ermitteln
+        id: pipeline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: app-store.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '
+            [.referenced_workflows[] | select(.path | contains("/.github/workflows/" + env.WORKFLOW + "@"))]
+            | sort_by(.path | ascii_downcase | startswith((env.GITHUB_REPOSITORY | ascii_downcase) + "/")) | .[0]
+            | "repository=" + (.path | split("/.github/")[0]), "sha=" + .sha' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pipeline.outputs.repository }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          path: .pipeline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - name: Schlüssel vorhanden?
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::Einreichen geht nicht: Secrets für App Store Connect fehlen (README der Pipeline → Neue App)"
+            exit 1
+          fi
+
+      # Noch der neueste Commit des PRs und nicht schon eingereicht (Label-Änderungen starten den Workflow erneut)?
+      - name: Einreichung beginnen
+        id: begin
+        run: node .pipeline/scripts/app-review.ts begin
+
+      # Basis ist die letzte erfolgreiche Einreichung, nicht release: Eine gescheiterte lud keine Screenshots hoch, und
+      # Live-Update-Releases gehen gar nicht zu Apple – die nächste Einreichung muss sie nachholen
+      - name: Screenshots geändert?
+        id: shots
+        if: steps.begin.outputs.skip == 'false'
+        shell: bash
+        run: |
+          BASE=$(node .pipeline/scripts/app-review.ts shots-base)
+          if [ -z "$BASE" ]; then
+            changed=true
+          else
+            git fetch --no-tags --depth=1 origin "$BASE"
+            if git -C "$APP_ROOT" diff --quiet "$BASE" HEAD -- fastlane/screenshots; then changed=false; else changed=true; fi
+          fi
+          echo "Screenshots hochladen: $changed"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Store-Texte prüfen, Release Notes erzeugen
+        if: steps.begin.outputs.skip == 'false'
+        run: node .pipeline/scripts/store-metadata.ts
+
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        if: steps.begin.outputs.skip == 'false'
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+          working-directory: .pipeline
+
+      - name: Zur Prüfung einreichen (fastlane deliver)
+        if: steps.begin.outputs.skip == 'false'
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          SHOTS: ${{ steps.shots.outputs.changed == 'true' }}
+          LC_ALL: en_US.UTF-8
+          LANG: en_US.UTF-8
+        run: .pipeline/bin/fastlane release build:"$BUILD" submit:true auto_release:false screenshots:"$SHOTS"
+
+      - name: Eingereicht
+        if: steps.begin.outputs.skip == 'false'
+        run: node .pipeline/scripts/app-review.ts submitted
+
+      # Scheitert schon das Laden der Pipeline, gibt es das Skript nicht
+      - name: Fehlgeschlagen
+        if: failure() && steps.begin.outputs.skip != 'true' && hashFiles('.pipeline/scripts/app-review.ts') != ''
+        run: node .pipeline/scripts/app-review.ts failed
+
+  texts:
+    name: Nur Store-Texte
+    needs: release-gate
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.release-gate.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: app-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Skripte der Pipeline in genau der Version, die die App aufruft: Die Run-API nennt Repo und Commit dazu. Ruft die
+      # App den Workflow über einen eigenen gleichnamigen auf, zählt der aus dem fremden Repo.
+      - name: Pipeline-Version ermitteln
+        id: pipeline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: app-store.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '
+            [.referenced_workflows[] | select(.path | contains("/.github/workflows/" + env.WORKFLOW + "@"))]
+            | sort_by(.path | ascii_downcase | startswith((env.GITHUB_REPOSITORY | ascii_downcase) + "/")) | .[0]
+            | "repository=" + (.path | split("/.github/")[0]), "sha=" + .sha' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pipeline.outputs.repository }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          path: .pipeline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - name: Store-Texte prüfen, Release Notes erzeugen
+        run: node .pipeline/scripts/store-metadata.ts
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+          working-directory: .pipeline
+
+      - name: Store-Texte hochladen (fastlane deliver)
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          BUILD: ${{ needs.release-gate.outputs.build }}
+          SHOTS: ${{ inputs.screenshots }}
+          LC_ALL: en_US.UTF-8
+          LANG: en_US.UTF-8
+        run: |
+          .pipeline/bin/fastlane release build:"$BUILD" submit:false screenshots:"$SHOTS"
+          echo "### Store-Texte hochgeladen (nicht eingereicht)" >> "$GITHUB_STEP_SUMMARY"

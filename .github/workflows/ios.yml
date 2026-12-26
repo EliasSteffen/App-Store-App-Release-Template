@@ -1,0 +1,262 @@
+# iOS-App bauen (wiederverwendbar). Die App ruft diesen Workflow aus ihrer eigenen ios.yml auf (starter/.github/workflows).
+# - Pull Requests und Pushes ohne Upload: Simulator-Build
+# - Push auf develop oder hotfix/*, solange die Version neuer ist als auf release, oder Run workflow mit „hochladen“:
+#   signieren, archivieren und zu TestFlight hochladen (scripts/ios-plan.ts)
+# Build-Nummer = Lauf-Nummer der ios.yml der App. Deshalb darf die Datei dort nicht umbenannt werden.
+# Der Upload-Schritt muss „Zu App Store Connect hochladen (TestFlight)“ heißen (scripts/release-gate.ts sucht ihn).
+name: iOS (Pipeline)
+
+on:
+  workflow_call:
+    inputs:
+      app-path:
+        description: Ordner der App im Repo (mit app-release.json)
+        type: string
+        default: .
+      upload:
+        description: Bei Run workflow zu TestFlight hochladen
+        type: boolean
+        default: false
+      team-id:
+        description: Apple-Team-ID (10 Zeichen); ohne sie kein Upload
+        type: string
+        default: ''
+      runner:
+        description: Runner-Image mit dem gewünschten Xcode
+        type: string
+        default: xcode-27
+      min-sdk:
+        description: Kleinste iOS-SDK-Hauptversion, die App Store Connect annimmt
+        type: number
+        default: 27
+      node-cache:
+        description: Cache für setup-node (npm), leer = keiner
+        type: string
+        default: ''
+      build-env:
+        description: Öffentliche Umgebungsvariablen für die Befehle der App, je Zeile NAME=Wert (nie Secrets)
+        type: string
+        default: ''
+    secrets:
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_KEY_P8:
+        required: false
+      IOS_CERT_P12_BASE64:
+        required: false
+      IOS_CERT_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  APP_ROOT: ${{ inputs.app-path }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Xcode-Version prüfen
+        shell: bash
+        env:
+          MIN_SDK: ${{ inputs.min-sdk }}
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "Xcode: $(xcodebuild -version | head -n 1), iOS-SDK $sdk" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${sdk%%.*}" -lt "$MIN_SDK" ]; then
+            echo "::error::iOS-SDK $sdk: App Store Connect verlangt das iOS-$MIN_SDK-SDK oder neuer, Eingabe runner prüfen"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # Skripte der Pipeline in genau der Version, die die App aufruft: Die Run-API nennt Repo und Commit dazu. Ruft die
+      # App den Workflow über einen eigenen gleichnamigen auf, zählt der aus dem fremden Repo.
+      - name: Pipeline-Version ermitteln
+        id: pipeline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ios.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '
+            [.referenced_workflows[] | select(.path | contains("/.github/workflows/" + env.WORKFLOW + "@"))]
+            | sort_by(.path | ascii_downcase | startswith((env.GITHUB_REPOSITORY | ascii_downcase) + "/")) | .[0]
+            | "repository=" + (.path | split("/.github/")[0]), "sha=" + .sha' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pipeline.outputs.repository }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          path: .pipeline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: ${{ inputs.node-cache }}
+          cache-dependency-path: ${{ inputs.app-path }}/package-lock.json
+
+      - name: Hochladen?
+        id: release
+        run: node .pipeline/scripts/ios-plan.ts
+        env:
+          UPLOAD: ${{ inputs.upload }}
+          HAS_KEY: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && inputs.team-id != '' }}
+
+      - name: Umgebung für die Befehle der App
+        if: inputs.build-env != ''
+        shell: bash
+        env:
+          BUILD_ENV: ${{ inputs.build-env }}
+        run: printf '%s\n' "$BUILD_ENV" | sed -nE '/^[A-Z][A-Z0-9_]*=/p' >> "$GITHUB_ENV"
+
+      - name: Abhängigkeiten installieren
+        run: node .pipeline/scripts/app-command.ts install
+      # Kein Build geht ungetestet nach TestFlight. Ohne Upload prüft die App in ihren eigenen Workflows auf Linux.
+      - name: Tests der App
+        if: steps.release.outputs.upload == 'true'
+        run: node .pipeline/scripts/app-command.ts check
+      - name: Xcode-Projekt vorbereiten
+        run: node .pipeline/scripts/app-command.ts prepare
+
+      - name: Für den Simulator bauen (ohne Signatur)
+        if: steps.release.outputs.upload != 'true'
+        working-directory: ${{ inputs.app-path }}
+        env:
+          PROJECT_FLAG: ${{ steps.release.outputs.project_flag }}
+          PROJECT: ${{ steps.release.outputs.project }}
+          SCHEME: ${{ steps.release.outputs.scheme }}
+        run: >
+          xcodebuild "$PROJECT_FLAG" "$PROJECT" -scheme "$SCHEME" -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO -quiet build
+
+      # Signieren: Xcode verwaltet Zertifikate und Profile über den App-Store-Connect-API-Schlüssel (Rolle Admin).
+      # Optional ein eigenes Zertifikat (.p12), damit nicht bei jedem Lauf ein neues Entwicklungszertifikat entsteht.
+      - name: Schlüssel und Zertifikat bereitstellen
+        if: steps.release.outputs.upload == 'true'
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          CERT_P12: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+        run: |
+          # Der Upload-Teil von Xcode liest die Schlüssel-ID aus dem Dateinamen: AuthKey_<KEY_ID>.p8,
+          # zusätzlich am Standardort ~/.appstoreconnect/private_keys
+          mkdir -p "$RUNNER_TEMP/asc" "$HOME/.appstoreconnect/private_keys"
+          key="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key"
+          cp "$key" "$HOME/.appstoreconnect/private_keys/"
+          echo "ASC_KEY_PATH=$key" >> "$GITHUB_ENV"
+          if [ -n "$CERT_P12" ]; then
+            keychain="$RUNNER_TEMP/signing.keychain-db"
+            pass=$(openssl rand -hex 16)
+            security create-keychain -p "$pass" "$keychain"
+            security set-keychain-settings -lut 3600 "$keychain"
+            security unlock-keychain -p "$pass" "$keychain"
+            printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple: -k "$pass" "$keychain" >/dev/null
+            # shellcheck disable=SC2046 # je Schlüsselbund ein Argument
+            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+            rm "$RUNNER_TEMP/cert.p12"
+          fi
+
+      # Bricht früh und mit klarer Meldung ab, wenn der Schlüssel nicht passt oder die App in App Store Connect fehlt
+      - name: App Store Connect prüfen (Schlüssel, App)
+        if: steps.release.outputs.upload == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: node .pipeline/scripts/asc-check.ts
+
+      # Jeder Lauf legt über den API-Schlüssel ein neues Entwicklungszertifikat an; alte davon widerrufen, sonst
+      # „maximum number of certificates“ (scripts/asc-certs.ts: nur „Created via API“, nur älter als 3 Stunden).
+      - name: Alte CI-Zertifikate widerrufen
+        if: steps.release.outputs.upload == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: node .pipeline/scripts/asc-certs.ts
+
+      - name: Archivieren (Release)
+        if: steps.release.outputs.upload == 'true'
+        working-directory: ${{ inputs.app-path }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ inputs.team-id }}
+          VERSION: ${{ steps.release.outputs.version }}
+          BUILD: ${{ github.run_number }}
+          PROJECT_FLAG: ${{ steps.release.outputs.project_flag }}
+          PROJECT: ${{ steps.release.outputs.project }}
+          SCHEME: ${{ steps.release.outputs.scheme }}
+        run: >
+          xcodebuild "$PROJECT_FLAG" "$PROJECT" -scheme "$SCHEME" -configuration Release
+          -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive"
+          -allowProvisioningUpdates
+          -authenticationKeyPath "$ASC_KEY_PATH"
+          -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          DEVELOPMENT_TEAM="$TEAM_ID" MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
+          -quiet archive
+
+      # Xcode signiert nur und exportiert die .ipa; hochgeladen wird über die App Store Connect API
+      # (Xcodes eigener Upload-Dienst lehnt den Team-Schlüssel mit „Cannot verify client's JWT headers“ ab).
+      - name: Signierte .ipa exportieren
+        if: steps.release.outputs.upload == 'true'
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ inputs.team-id }}
+        run: |
+          sed "s/__TEAM_ID__/$TEAM_ID/" .pipeline/ios/ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
+          if ! xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"; then
+            # Fehlerzeilen aus Xcodes Verteilungsprotokoll, ohne Tokens (öffentliche Repos: daher kein Artefakt)
+            find "${TMPDIR:-/tmp}" -path '*.xcdistributionlogs/*' -name '*.log' -print0 2>/dev/null \
+              | xargs -0 grep -hiE 'error|fail|status code|statusCode|denied|forbidden|unauthori' 2>/dev/null \
+              | grep -viE 'bearer|eyJ' | cut -c1-400 | tail -n 40 || true
+            exit 1
+          fi
+          ls -la "$RUNNER_TEMP/export"
+
+      - name: Entitlements der signierten App prüfen
+        if: steps.release.outputs.upload == 'true'
+        shell: bash
+        run: |
+          ipa=$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)
+          rm -rf "$RUNNER_TEMP/ipa" && mkdir -p "$RUNNER_TEMP/ipa"
+          unzip -q "$ipa" 'Payload/*' -d "$RUNNER_TEMP/ipa"
+          ents=$(codesign -d --entitlements - --xml "$RUNNER_TEMP"/ipa/Payload/*.app 2>/dev/null | plutil -p -)
+          echo "$ents"
+          rm -rf "$RUNNER_TEMP/ipa"
+          node .pipeline/scripts/check-entitlements.ts <<< "$ents"
+
+      - name: Zu App Store Connect hochladen (TestFlight)
+        if: steps.release.outputs.upload == 'true'
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          VERSION: ${{ steps.release.outputs.version }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          ipa=$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)
+          node .pipeline/scripts/asc-upload.ts "$ipa" "$VERSION" "$BUILD"
+          echo "### Hochgeladen: Version $VERSION (Build $BUILD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Schlüssel entfernen
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/signing.keychain-db" "$HOME/.appstoreconnect/private_keys"

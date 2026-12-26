@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# fastlane der Pipeline für die App im aktuellen Ordner (oder in APP_ROOT):
+#   ../App-Store-App-Release-Template/bin/fastlane release build:123
+# Die App braucht dafür kein Gemfile und kein Fastfile, nur app-release.json und ihren Ordner fastlane/.
+set -euo pipefail
+APP_ROOT="$(cd "${GITHUB_WORKSPACE:-$PWD}" && cd "${APP_ROOT:-.}" && pwd)"
+export APP_ROOT FASTLANE_OPT_OUT_USAGE=1 FASTLANE_SKIP_UPDATE_CHECK=1
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+exec bundle exec fastlane "$@"

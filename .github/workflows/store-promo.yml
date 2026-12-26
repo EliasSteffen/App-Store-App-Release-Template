@@ -1,0 +1,93 @@
+# Werbetext sofort live (wiederverwendbar): Apple erlaubt, promotional_text jederzeit zu ändern, ohne neue Version und ohne
+# Prüfung. `fastlane promo` setzt ihn auf die Version im Store und auf eine Version in Vorbereitung.
+name: App Store Werbetext (Pipeline)
+
+on:
+  workflow_call:
+    inputs:
+      app-path:
+        description: Ordner der App im Repo (mit app-release.json)
+        type: string
+        default: .
+    secrets:
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      ASC_KEY_P8:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  APP_ROOT: ${{ inputs.app-path }}
+
+jobs:
+  promo:
+    name: Werbetext
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Nie gleichzeitig mit einer Einreichung (gleiche Gruppe wie app-store.yml) und nie mittendrin abbrechen
+    concurrency:
+      group: app-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Skripte der Pipeline in genau der Version, die die App aufruft: Die Run-API nennt Repo und Commit dazu. Ruft die
+      # App den Workflow über einen eigenen gleichnamigen auf, zählt der aus dem fremden Repo.
+      - name: Pipeline-Version ermitteln
+        id: pipeline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: store-promo.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '
+            [.referenced_workflows[] | select(.path | contains("/.github/workflows/" + env.WORKFLOW + "@"))]
+            | sort_by(.path | ascii_downcase | startswith((env.GITHUB_REPOSITORY | ascii_downcase) + "/")) | .[0]
+            | "repository=" + (.path | split("/.github/")[0]), "sha=" + .sha' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pipeline.outputs.repository }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          path: .pipeline
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
+      - name: Schlüssel vorhanden?
+        id: key
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::warning::Werbetext übersprungen: Secrets für App Store Connect fehlen (README der Pipeline → Neue App)"
+          fi
+          echo "ok=$HAS_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Werbetexte prüfen
+        run: node .pipeline/scripts/store-metadata.ts --promo
+
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        if: steps.key.outputs.ok == 'true'
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+          working-directory: .pipeline
+
+      - name: Werbetext setzen (fastlane promo)
+        if: steps.key.outputs.ok == 'true'
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          LC_ALL: en_US.UTF-8
+          LANG: en_US.UTF-8
+        run: |
+          .pipeline/bin/fastlane promo
+          echo "### Werbetext aktualisiert" >> "$GITHUB_STEP_SUMMARY"
