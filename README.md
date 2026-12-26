@@ -117,6 +117,6 @@ Wer Texte direkt in App Store Connect ändert, holt sie danach ins Repo, sonst �
 
 ## Pipeline ändern
 
-Pull Request nach `main`, `CI` muss grün sein: Tests, actionlint, Fastfile und ein Simulator-Build der Starter-App über denselben `ios.yml`, den die Apps nutzen. *Actions → CI → Run workflow* mit „hochladen“ testet bis TestFlight, wenn dieses Repo die Secrets hat und es die Bundle-ID des Starters in App Store Connect gibt.
+Pull Request nach `main`, `CI` muss grün sein: Tests, actionlint, Fastfile und ein Simulator-Build der Starter-App über denselben `ios.yml`, den die Apps nutzen. Upload und Einreichung laufen dort nicht, dieses Repo hat bewusst keine Secrets. Vor einer neuen Version deshalb eine App auf einem Branch auf den Commit zeigen lassen (`uses: …/ios.yml@<Commit-SHA>`) und dort *iOS → Run workflow* starten.
 
 Neue Version: `version` in `package.json` und die `@v…` in `starter/.github/workflows/` gemeinsam anheben (ein Test prüft das), mergen, dann Tag `v<Version>` mit GitHub-Release anlegen. Ändern sich Eingaben, `app-release.json` oder die Namen der Pflicht-Checks, die Major-Version erhöhen (vor 1.0.0 die Minor-Version).
