@@ -5,7 +5,8 @@
 //    wenn es sie dort gibt, sonst Englisch.
 //  - prüft Pflichtfelder und Apples Höchstlängen, bevor deliver etwas hochlädt.
 //  - prüft die Antworten auf Apples Prüfungsfragen: fastlane/age_rating.json (Altersfreigabe) und
-//    fastlane/submission.json (Exportkonformität passend zur Info.plist, Rechte an Inhalten).
+//    fastlane/submission.json (Exportkonformität passend zur Info.plist, Rechte an Inhalten), dazu die Hinweise für die
+//    Prüfung in fastlane/review_notes.txt.
 // `--promo` prüft nur die Werbetexte (für fastlane promo, store-promo.yml) und braucht keine Release Notes.
 // Die Sprachordner einer bestehenden App holt einmalig `bin/fastlane download_metadata` (README → Store-Texte).
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,8 @@ import { compareVersions } from './lib/version.ts';
 export const LIMITS: Readonly<Record<string, number>> = {
   name: 30, subtitle: 30, keywords: 100, promotional_text: 170, description: 4000, release_notes: 4000,
 };
+/** Hinweise für die Prüfung (Notes): Hier zählt Apple Bytes, nicht Zeichen */
+export const REVIEW_NOTES_BYTES = 4000;
 /** Ohne diese Felder lehnt App Store Connect die Einreichung einer Sprache ab */
 export const REQUIRED: readonly string[] = ['name', 'description', 'keywords', 'release_notes'];
 /** Ordner unter fastlane/metadata, die keine Sprache sind */
@@ -76,7 +79,7 @@ export function checkPromo(dir: string): { locales: string[]; errors: string[] }
   return { locales, errors };
 }
 
-/* ---------- Prüfungsfragen (fastlane/age_rating.json, fastlane/submission.json) ---------- */
+/* ---------- Prüfungsfragen (fastlane/age_rating.json, submission.json, review_notes.txt) ---------- */
 
 /** Häufigkeit in Apples Fragebogen zur Altersfreigabe (App Store Connect API, ageRatingDeclarations) */
 export const AGE_RATING_LEVELS: readonly string[] = ['NONE', 'INFREQUENT_OR_MILD', 'FREQUENT_OR_INTENSE', 'INFREQUENT', 'FREQUENT'];
@@ -147,12 +150,19 @@ export function checkSubmission(json: unknown, encryption: boolean | null): stri
   return errors;
 }
 
+/** Hinweise für die Prüfung: nicht leer, nicht zu lang */
+export function checkReviewNotes(text: string): string[] {
+  const bytes = Buffer.byteLength(text.trim());
+  if (!bytes) return ['review_notes.txt ist leer'];
+  return bytes > REVIEW_NOTES_BYTES ? [`review_notes.txt hat ${bytes} Bytes, erlaubt sind ${REVIEW_NOTES_BYTES}`] : [];
+}
+
 function readJson(path: string): unknown {
   try { return JSON.parse(readFileSync(path, 'utf8')) as unknown; } catch (e) { return { __error: (e as Error).message }; }
 }
 
-/** Beide Dateien prüfen; fehlt eine, lässt fastlane die Angabe in App Store Connect, wie sie ist (Warnung) */
-export function checkReviewAnswers(files: { ageRating: string; submission: string; plist: string | null }): { errors: string[]; warnings: string[] } {
+/** Alle drei Dateien prüfen; fehlt eine, lässt fastlane die Angabe in App Store Connect, wie sie ist (Warnung) */
+export function checkReviewAnswers(files: { ageRating: string; submission: string; notes: string; plist: string | null }): { errors: string[]; warnings: string[] } {
   const errors: string[] = [];
   const warnings: string[] = [];
   if (existsSync(files.ageRating)) errors.push(...checkAgeRating(readJson(files.ageRating)));
@@ -161,6 +171,8 @@ export function checkReviewAnswers(files: { ageRating: string; submission: strin
     const encryption = files.plist && existsSync(files.plist) ? plistEncryption(readFileSync(files.plist, 'utf8')) : null;
     errors.push(...checkSubmission(readJson(files.submission), encryption));
   } else warnings.push('fastlane/submission.json fehlt – Exportkonformität und Rechte an Inhalten bleiben, wie sie sind');
+  if (existsSync(files.notes)) errors.push(...checkReviewNotes(readFileSync(files.notes, 'utf8')));
+  else warnings.push('fastlane/review_notes.txt fehlt – die Hinweise für die Prüfung bleiben, wie sie in App Store Connect stehen');
   return { errors, warnings };
 }
 
@@ -188,7 +200,7 @@ async function main(): Promise<void> {
   const { locales, errors } = prepare(metadataDir, version, releases, config.releaseNotes);
   const review = checkReviewAnswers({
     ageRating: appPath('fastlane', 'age_rating.json'), submission: appPath('fastlane', 'submission.json'),
-    plist: config.ios.infoPlist ? appPath(config.ios.infoPlist) : null,
+    notes: appPath('fastlane', 'review_notes.txt'), plist: config.ios.infoPlist ? appPath(config.ios.infoPlist) : null,
   });
   for (const w of review.warnings) console.log(`::warning::Prüfungsfragen: ${w}`);
   if (errors.length || review.errors.length) {

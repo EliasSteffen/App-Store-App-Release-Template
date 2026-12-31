@@ -50,7 +50,7 @@ Gemeinsame Release-Pipeline für iOS-Apps: Build, TestFlight, Einreichung bei Ap
    ```
 
 5. Auf `develop` pushen: Die Pipeline setzt 1.0.0 und lädt den ersten Build hoch.
-6. Vor dem ersten Release-PR: Store-Texte in `fastlane/metadata/` und Screenshots in `fastlane/screenshots/<Sprache>/`. In App Store Connect von Hand: App-Datenschutz, Preis, Kontaktdaten für die Prüfung, Händlerstatus (EU).
+6. Vor dem ersten Release-PR: Store-Texte in `fastlane/metadata/` und Screenshots in `fastlane/screenshots/<Sprache>/`. Dazu `fastlane/review_notes.txt`, siehe [Hinweise für die Prüfung](#hinweise-für-die-prüfung). In App Store Connect von Hand: App-Datenschutz, Preis, Kontaktdaten und Demo-Zugang für die Prüfung, Händlerstatus (EU).
 
 ## app-release.json
 
@@ -108,6 +108,12 @@ node ../App-Store-App-Release-Template/scripts/store-metadata.ts
 ```
 
 Wer Texte direkt in App Store Connect ändert, holt sie danach ins Repo, sonst überschreibt die nächste Einreichung sie. Der Werbetext geht sofort live, sobald er sich auf `develop` oder `release` ändert.
+
+### Hinweise für die Prüfung
+
+`fastlane/review_notes.txt` landet bei jeder Einreichung im Feld *Hinweise* (Notes) der App-Prüfung, ohne Sprachordner und mit höchstens 4000 Bytes. Hinein gehört, was neu ist, wo man es findet und wie man es ausprobiert, am besten auf Englisch. Vor jedem Release anpassen. Fehlt die Datei, bleibt der Text in App Store Connect, wie er ist.
+
+Die Datei ist so öffentlich wie das App-Repo. Kontaktdaten und Demo-Zugang stehen deshalb nur in App Store Connect; die Pipeline lässt sie unverändert.
 
 ## Regeln für App-Repos
 

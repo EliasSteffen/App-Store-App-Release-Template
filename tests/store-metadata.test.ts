@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  AGE_RATING_BOOL_KEYS, AGE_RATING_LEVEL_KEYS, checkAgeRating, checkPromo, checkReviewAnswers, checkSubmission, checkTexts,
-  localeFolders, plistEncryption, prepare, releaseNotes,
+  AGE_RATING_BOOL_KEYS, AGE_RATING_LEVEL_KEYS, checkAgeRating, checkPromo, checkReviewAnswers, checkReviewNotes, checkSubmission,
+  checkTexts, localeFolders, plistEncryption, prepare, releaseNotes,
 } from '../scripts/store-metadata.ts';
 import { notesLang, type Release } from '../scripts/lib/releases.ts';
 
@@ -159,7 +159,21 @@ test('plistEncryption: liest ITSAppUsesNonExemptEncryption', () => {
 
 test('Starter: Altersfreigabe und Angaben beim Einreichen sind vollständig und passen zur Info.plist', () => {
   const starter = (p: string): string => fileURLToPath(new URL(`../starter/${p}`, import.meta.url));
-  assert.deepEqual(checkReviewAnswers({ ageRating: starter('fastlane/age_rating.json'), submission: starter('fastlane/submission.json'), plist: starter('Config/Info.plist') }), { errors: [], warnings: [] });
+  const { errors, warnings } = checkReviewAnswers({
+    ageRating: starter('fastlane/age_rating.json'), submission: starter('fastlane/submission.json'),
+    notes: starter('fastlane/review_notes.txt'), plist: starter('Config/Info.plist'),
+  });
+  assert.deepEqual(errors, []);
+  // Was die App kann, weiß der Starter nicht: Ein Platzhalter ginge sonst zu Apple
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0] ?? '', /review_notes\.txt fehlt/);
+});
+
+test('checkReviewNotes: nicht leer, höchstens 4000 Bytes (Umlaute zählen doppelt)', () => {
+  assert.deepEqual(checkReviewNotes('No account needed.\n'), []);
+  assert.deepEqual(checkReviewNotes('ü'.repeat(2000)), []);
+  assert.match(checkReviewNotes('ü'.repeat(2001))[0] ?? '', /4002 Bytes/);
+  assert.match(checkReviewNotes(' \n')[0] ?? '', /leer/);
 });
 
 test('checkPromo: nur Werbetexte, bis 170 Zeichen, ohne Release Notes', () => {
@@ -178,6 +192,11 @@ test('Fastfile: release beantwortet die Prüfungsfragen aus dem Repo, promo setz
   const fastfile = readFileSync(new URL('../fastlane/Fastfile', import.meta.url), 'utf8');
   assert.match(fastfile, /app_rating_config_path: rating/);
   assert.match(fastfile, /submission_information: submission/);
+  assert.match(fastfile, /app_review_information: review,/);
+  // Ein Demo-Zugang aus App Store Connect bleibt erhalten und steht nicht im öffentlichen Protokoll
+  const review = fastfile.slice(fastfile.indexOf('def review_info'), fastfile.indexOf('def read_json'));
+  assert.match(review, /demo_user: detail\.demo_account_name, demo_password: detail\.demo_account_password/);
+  assert.ok(review.indexOf('::add-mask::') > 0 && review.indexOf('::add-mask::') < review.indexOf('demo_user:'));
   assert.match(fastfile, /lane :promo do/);
   // promo ändert ausschließlich promotionalText – nie Beschreibung, Keywords oder URLs der Version im Store
   const promo = fastfile.slice(fastfile.indexOf('lane :promo do'), fastfile.indexOf('lane :download_metadata'));

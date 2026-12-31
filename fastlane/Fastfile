@@ -7,7 +7,8 @@
 #   release            Store-Texte aus fastlane/metadata hochladen, den TestFlight-Build der Version zuordnen und zur
 #                      Prüfung einreichen. auto_release:false = nach Apples Freigabe auf die Veröffentlichung warten.
 #                      Die Prüfungsfragen beantwortet das App-Repo: Altersfreigabe aus fastlane/age_rating.json,
-#                      Exportkonformität und Rechte an Inhalten aus fastlane/submission.json.
+#                      Exportkonformität und Rechte an Inhalten aus fastlane/submission.json, Hinweise für die Prüfung
+#                      (Notes) aus fastlane/review_notes.txt.
 #                      CI: app-store.yml für jeden Release-PR (Build-Nummer vom Release-Gate, auto_release:false -
 #                      nach der Freigabe mergt scripts/app-review.ts den PR und gibt die Version frei).
 #                      Lokal: bin/fastlane release build:<Build-Nummer>   (submit:false = nur Texte hochladen)
@@ -62,6 +63,11 @@ end
 # Angaben beim Einreichen (deliver submission_information): Exportkonformität, Rechte an Inhalten
 def submission_path
   File.join(fastlane_dir, 'submission.json')
+end
+
+# Hinweise für Apples Prüfung (Notes). Stehen im öffentlichen Repo, Zugangsdaten gehören nicht hinein.
+def review_notes_path
+  File.join(fastlane_dir, 'review_notes.txt')
 end
 
 def package_version
@@ -145,6 +151,26 @@ def asc_login
   app_store_connect_api_key(key_id: key[:key_id], issuer_id: key[:issuer_id], key_content: key[:key], in_house: false)
 end
 
+# Hinweise für die Prüfung, nil ohne review_notes.txt. Die Kontaktdaten lässt deliver, wie sie sind, aber ohne Demo-Zugang
+# setzt es "Anmeldung erforderlich" auf nein. Steht in App Store Connect einer, geht er deshalb unverändert mit.
+def review_info
+  notes = File.exist?(review_notes_path) ? File.read(review_notes_path).strip : ''
+  return nil if notes.empty?
+
+  app = Spaceship::ConnectAPI::App.find(APP_ID)
+  UI.user_error!("App #{APP_ID} nicht in App Store Connect gefunden") unless app
+  version = app.get_latest_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS, includes: 'appStoreReviewDetail')
+  detail = version&.app_store_review_detail
+  return { notes: notes } unless detail&.demo_account_required
+
+  if detail.demo_account_name.to_s.strip.empty? || detail.demo_account_password.to_s.strip.empty?
+    UI.user_error!('In App Store Connect ist eine Anmeldung für die Prüfung verlangt, aber der Demo-Zugang ist unvollständig')
+  end
+  # deliver schreibt seine Angaben ins Protokoll, und das ist bei öffentlichen Repos öffentlich
+  [detail.demo_account_name, detail.demo_account_password].each { |v| $stdout.puts("::add-mask::#{v}") } if ENV['GITHUB_ACTIONS']
+  { notes: notes, demo_user: detail.demo_account_name, demo_password: detail.demo_account_password }
+end
+
 def read_json(path)
   JSON.parse(File.read(path))
 rescue JSON::ParserError => e
@@ -177,10 +203,11 @@ platform :ios do
     rating = File.exist?(age_rating_path) ? age_rating_path : nil
     submission = File.exist?(submission_path) ? read_json(submission_path) : nil
     UI.message("App Store: Version #{version}, Build #{build}, zur Prüfung einreichen: #{submit}, nach der Freigabe sofort live: #{auto_release}, Screenshots ersetzen: #{shots}")
-    UI.message("Altersfreigabe: #{rating ? 'fastlane/age_rating.json' : 'unverändert'}, Angaben beim Einreichen: #{submission ? submission.keys.join(', ') : 'keine'}")
+    UI.message("Altersfreigabe: #{rating ? 'fastlane/age_rating.json' : 'unverändert'}, Angaben beim Einreichen: #{submission ? submission.keys.join(', ') : 'keine'}, Hinweise für die Prüfung: #{File.exist?(review_notes_path) ? 'fastlane/review_notes.txt' : 'unverändert'}")
 
     asc_login
     ensure_app_names(version)
+    review = review_info
 
     deliver(
       app_identifier: APP_ID,
@@ -195,6 +222,7 @@ platform :ios do
       screenshots_path: screenshots_dir,
       app_rating_config_path: rating,
       submission_information: submission,
+      app_review_information: review,
       submit_for_review: submit,
       # CI: false – nach der Freigabe gibt scripts/app-review.ts die Version frei, sobald der Release-PR gemergt ist
       automatic_release: auto_release,
@@ -287,6 +315,6 @@ platform :ios do
       submission['content_rights_contains_third_party_content'] = rights == 'USES_THIRD_PARTY_CONTENT'
       File.write(submission_path, "#{JSON.pretty_generate(submission)}\n")
     end
-    UI.success('Store-Texte, Altersfreigabe und Rechte an Inhalten liegen in fastlane/. Prüfen (scripts/store-metadata.ts) und committen (Kontaktdaten für die Prüfung bleiben nur in App Store Connect).')
+    UI.success('Store-Texte, Altersfreigabe und Rechte an Inhalten liegen in fastlane/. Prüfen (scripts/store-metadata.ts) und committen (Kontaktdaten, Demo-Zugang und Hinweise für die Prüfung bleiben in App Store Connect).')
   end
 end
